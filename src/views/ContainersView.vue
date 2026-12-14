@@ -10,6 +10,9 @@ import RunContainerDialog from '@/components/RunContainerDialog.vue'
 import type { RunPrefill } from '@/components/RunContainerDialog.vue'
 import type { Container, ContainerDetail, TopInfo } from '@/types'
 import { save as saveDialog, open as openDialog } from '@tauri-apps/plugin-dialog'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import '@xterm/xterm/css/xterm.css'
 
 const store = useAppStore()
 const route = useRoute()
@@ -179,15 +182,17 @@ function scrollToLogEnd() {
   nextTick(() => { if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight })
 }
 
-// 终端（交互式，PTY 双向流）
-const termOut = ref('')
+// 终端（交互式，PTY 双向流，xterm.js 渲染 ANSI/TUI）
 const termUser = ref('')
 const termShell = ref('/bin/sh')
 const termConnected = ref(false)
-const termInput = ref('')
 const termBusy = ref(false)
 const termSessionId = ref('')
-const termEl = ref<HTMLElement | null>(null)
+const termHost = ref<HTMLElement | null>(null)
+
+let term: Terminal | null = null
+let fitAddon: FitAddon | null = null
+let termObserver: ResizeObserver | null = null
 
 // 日志（实时跟随）
 const logFollowing = ref(false)
@@ -249,18 +254,80 @@ function switchTab(tab: 'info' | 'top' | 'logs' | 'exec' | 'files') {
   detailTab.value = tab
   if (tab === 'top') loadTop()
   if (tab === 'logs') loadLogs()
-  if (tab === 'exec' && !termConnected.value && !termBusy.value) startTerminal()
+  if (tab === 'exec') {
+    if (!termConnected.value && !termBusy.value && detail.value?.state === 'running') startTerminal()
+    else nextTick(() => { ensureTerminal(); resizeTerminal() })
+  }
 }
 
 // ==================== 交互式终端 ====================
+const TERM_THEME = {
+  background: '#07090d',
+  foreground: '#d8e4ff',
+  cursor: '#6084ff',
+  cursorAccent: '#07090d',
+  selectionBackground: 'rgba(96,132,255,.3)',
+  black: '#1b2030', red: '#ff6b6b', green: '#3ddc97', yellow: '#f5b455',
+  blue: '#6084ff', magenta: '#a78bfa', cyan: '#4dd0e1', white: '#d8e4ff',
+  brightBlack: '#5b6478', brightRed: '#ff8a8a', brightGreen: '#6ef0b8',
+  brightYellow: '#ffd08a', brightBlue: '#8aa4ff', brightMagenta: '#c4b5fd',
+  brightCyan: '#7fe3ef', brightWhite: '#ffffff',
+}
+
+/** 懒创建 xterm 实例（ANSI 颜色、光标、DSR 应答都由 xterm 处理） */
+function ensureTerminal() {
+  if (term || !termHost.value) return
+  const t = new Terminal({
+    cursorBlink: true,
+    cursorStyle: 'bar',
+    fontSize: 12.5,
+    fontFamily: '"Cascadia Mono", "JetBrains Mono", Consolas, monospace',
+    lineHeight: 1.32,
+    scrollback: 5000,
+    theme: TERM_THEME,
+  })
+  const f = new FitAddon()
+  t.loadAddon(f)
+  t.open(termHost.value)
+  t.onData((d) => { void sendTerm(d) })
+  term = t
+  fitAddon = f
+  resizeTerminal()
+  t.write('\x1b[38;5;243m点击「连接终端」在容器内开启交互式 shell。\x1b[0m\r\n')
+  termObserver = new ResizeObserver(() => resizeTerminal())
+  termObserver.observe(termHost.value)
+}
+
+function resizeTerminal() {
+  if (!term || !fitAddon || !termHost.value) return
+  try { fitAddon.fit() } catch { /* 面板不可见时忽略 */ }
+  if (termConnected.value && termSessionId.value) {
+    void call('docker_terminal_resize', {
+      sessionId: termSessionId.value,
+      width: term.cols,
+      height: term.rows,
+    }).catch(() => {})
+  }
+}
+
+function disposeTerminal() {
+  termObserver?.disconnect()
+  termObserver = null
+  term?.dispose()
+  term = null
+  fitAddon = null
+}
+
 async function startTerminal() {
   if (!detail.value) return
   // 关闭旧会话
   if (termSessionId.value) await call('docker_terminal_close', { sessionId: termSessionId.value }).catch(() => {})
   const sid = detail.value.id
   termSessionId.value = sid
-  termOut.value = ''
   termBusy.value = true
+  await nextTick()
+  ensureTerminal()
+  term?.reset()
   try {
     await call('docker_terminal_open', {
       sessionId: sid,
@@ -270,11 +337,20 @@ async function startTerminal() {
       user: termUser.value.trim() || null,
     })
     termConnected.value = true
-    termOut.value = '● 已连接交互终端（Ctrl+D 或输入 exit 退出会话）\n'
+    term?.write(
+      '\x1b[38;5;110m● 已连接交互终端\x1b[0m  '
+      + '\x1b[38;5;243mCtrl+D 或输入 exit 退出会话\x1b[0m\r\n\r\n',
+    )
+    resizeTerminal()
+    term?.focus()
   } catch (e) {
-    termOut.value = `✗ ${errorText(e)}\n`
+    term?.write(`\x1b[31m✗ ${errorText(e)}\x1b[0m\r\n`)
     termConnected.value = false
   } finally { termBusy.value = false }
+}
+
+function clearTerminal() {
+  term?.clear()
 }
 
 async function sendTerm(data: string) {
@@ -282,21 +358,16 @@ async function sendTerm(data: string) {
   try {
     await call('docker_terminal_input', { sessionId: termSessionId.value, data })
   } catch (e) {
-    termOut.value += `\n✗ ${errorText(e)}\n`
+    term?.write(`\r\n\x1b[31m✗ ${errorText(e)}\x1b[0m\r\n`)
     termConnected.value = false
   }
-}
-
-function onTermEnter() {
-  const line = termInput.value
-  termInput.value = ''
-  sendTerm(line + '\n')
 }
 
 async function stopTerminal() {
   if (termSessionId.value) {
     await call('docker_terminal_close', { sessionId: termSessionId.value }).catch(() => {})
     termConnected.value = false
+    term?.write('\r\n\x1b[38;5;243m[会话已断开]\x1b[0m\r\n')
   }
 }
 
@@ -351,6 +422,7 @@ async function closeDetailStreams() {
     termConnected.value = false
     termSessionId.value = ''
   }
+  disposeTerminal()
 }
 
 function closeDetail() {
@@ -363,8 +435,8 @@ onMounted(async () => {
   try {
     unlistenTerm = await listen<{ id: string; data: string }>('term:out', (ev) => {
       if (!detailOpen.value || !detail.value || ev.payload.id !== detail.value.id) return
-      termOut.value += ev.payload.data
-      nextTick(() => { if (termEl.value) termEl.value.scrollTop = termEl.value.scrollHeight })
+      // xterm 负责解析 ANSI 转义、颜色与光标控制
+      term?.write(ev.payload.data)
     })
     unlistenLog = await listen<{ id: string; chunk: string; closed?: boolean }>('log:stream', (ev) => {
       if (!detailOpen.value || !detail.value || ev.payload.id !== detail.value.id) return
@@ -949,23 +1021,14 @@ onMounted(async () => {
                 <button class="btn btn-sm" @click="stopTerminal">断开</button>
                 <button class="btn btn-sm" @click="startTerminal" :disabled="termBusy">重连</button>
               </template>
+              <div class="spacer" />
+              <button class="btn btn-sm" @click="sendTerm('\u0003')" :disabled="!termConnected" title="发送 Ctrl+C">
+                <AppIcon name="stop" :size="13" /> Ctrl+C
+              </button>
+              <button class="btn btn-sm" @click="clearTerminal" :disabled="!termConnected">清屏</button>
             </div>
-            <pre
-              ref="termEl"
-              class="log-viewer term-view"
-              style="max-height:46vh; white-space:pre-wrap; word-break:break-all"
-            >{{ termOut || '连接后将显示容器内 shell 的交互输出…' }}</pre>
-            <div class="row" style="margin-top:10px">
-              <input
-                v-model="termInput"
-                class="input mono"
-                style="flex:1; min-width:260px"
-                placeholder="输入命令，回车发送"
-                :disabled="!termConnected"
-                @keydown.enter="onTermEnter"
-              />
-              <button class="btn btn-sm" @click="sendTerm('\u0003')" :disabled="!termConnected" title="发送 Ctrl+C"><AppIcon name="stop" :size="13" /> Ctrl+C</button>
-              <button class="btn btn-primary" @click="onTermEnter" :disabled="!termConnected || !termInput">发送</button>
+            <div class="small muted" style="margin-top:8px">
+              支持 ANSI 颜色与 TUI 程序（top / vi 等）· 直接键入命令，Ctrl+C 中断，exit 退出
             </div>
           </template>
         </div>
@@ -1017,6 +1080,14 @@ onMounted(async () => {
             </table>
           </div>
           <div class="small muted" style="margin-top:8px">通过 exec ls 读取目录；下载/上传走 Docker archive API。无 shell 的容器（如 scratch 镜像）无法浏览</div>
+        </div>
+
+        <!-- 常驻终端容器：切换标签不销毁 xterm，保留滚动历史 -->
+        <div
+          v-show="detailTab === 'exec' && detail?.state === 'running'"
+          class="terminal-pane"
+        >
+          <div ref="termHost" class="xterm-host" />
         </div>
       </div>
     </div>
@@ -1164,7 +1235,19 @@ onMounted(async () => {
 .mount-list { display: flex; flex-direction: column; gap: 6px; }
 .mount-item { display: flex; align-items: center; gap: 8px; }
 
-.term-view { background: rgba(0,0,0,.75); color: #d8e4ff; border-radius: 8px; }
+.terminal-pane { margin-top: 10px; }
+
+.xterm-host {
+  height: min(46vh, 420px);
+  min-height: 260px;
+  padding: 8px 10px;
+  background: #07090d;
+  border: 1px solid #191e29;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.xterm-host .xterm { height: 100%; }
+.xterm-host .xterm-viewport { background: transparent !important; }
 
 .chart-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
 .chart-box {

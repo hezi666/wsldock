@@ -63,6 +63,8 @@ const ICONS: Record<string, string> = {
   filter: '<path d="M3 5h18l-7 8v5.5L10 21v-8Z"/>',
   broom: '<path d="m19 3-7 7"/><path d="M12 10 5.5 16.5a4.6 4.6 0 0 0 6.5 6.5c3-3 3.5-6 2.5-9.5"/><path d="m14 15 5-5"/>',
   chevD: '<path d="m6 9 6 6 6-6"/>',
+  chevR: '<path d="m9 6 6 6-6 6"/>',
+  check: '<path d="m4.5 12.5 5 5 10-11"/>',
   // 模板与状态扩展
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18"/>',
   zap: '<path d="M13 2 4.5 13.5h6L11 22l8.5-11.5h-6Z"/>',

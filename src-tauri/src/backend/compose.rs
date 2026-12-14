@@ -115,6 +115,118 @@ pub fn write_compose_file(distro: &str, path: &str, content: &str) -> Result<(),
     }
 }
 
+/// 目录条目（供 Compose 文件/目录选择器使用）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ComposeDirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    /// 修改时间（Unix 时间戳，秒）
+    pub mtime: i64,
+    /// 是否可能是 compose 相关文件（.yaml/.yml/.env）
+    pub is_compose: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ComposeDirListing {
+    /// 实际列出的绝对路径（~ 已展开）
+    pub path: String,
+    pub parent: Option<String>,
+    pub home: String,
+    pub entries: Vec<ComposeDirEntry>,
+}
+
+fn resolve_home(distro: &str) -> Result<String, String> {
+    let out = run_in_distro(distro, "printf %s \"$HOME\"");
+    let home = out.stdout.trim().to_string();
+    if !out.success || home.is_empty() {
+        return Err("无法获取发行版内用户主目录".to_string());
+    }
+    Ok(home)
+}
+
+fn normalize_path(raw: &str, home: &str) -> Result<String, String> {
+    let p = raw.trim();
+    if p.is_empty() || p == "~" {
+        return Ok(home.to_string());
+    }
+    if p.starts_with("~/") {
+        return Ok(format!("{}/{}", home.trim_end_matches('/'), &p[2..]));
+    }
+    let bytes = p.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(format!("请使用发行版内路径（如 /home/user/stack），收到 Windows 路径: {}", p));
+    }
+    if !p.starts_with('/') {
+        return Ok(format!("{}/{}", home.trim_end_matches('/'), p));
+    }
+    Ok(p.to_string())
+}
+
+/// 列出发行版内的一个目录，用于选择 compose 文件或保存目录。
+pub fn list_dir(distro: &str, raw_path: Option<&str>) -> Result<ComposeDirListing, String> {
+    let home = resolve_home(distro)?;
+    let path = normalize_path(raw_path.unwrap_or(""), &home)?;
+    let script = format!(
+        "cd {} 2>/dev/null || exit 9; pwd; find . -mindepth 1 -maxdepth 1 -printf '%y\\t%s\\t%T@\\t%f\\n' 2>/dev/null | head -800",
+        sq(&path)
+    );
+    let out = run_in_distro(distro, &script);
+    if out.code == Some(9) || !out.success {
+        return Err(format!("目录不存在或不可访问: {}", path));
+    }
+    let mut lines = out.stdout.lines();
+    let resolved = lines.next().unwrap_or(&path).trim().to_string();
+    let mut entries = Vec::new();
+    for line in lines {
+        let mut parts = line.splitn(4, '\t');
+        let kind = parts.next().unwrap_or("");
+        let size = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let mtime = parts.next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) as i64;
+        let name = parts.next().unwrap_or("").to_string();
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let is_compose = lower.ends_with(".yaml")
+            || lower.ends_with(".yml")
+            || lower == ".env"
+            || lower.starts_with("docker-compose");
+        entries.push(ComposeDirEntry {
+            is_dir: kind == "d",
+            name,
+            size,
+            mtime,
+            is_compose,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    let parent = if resolved == "/" {
+        None
+    } else {
+        resolved.rsplit_once('/').map(|(p, _)| if p.is_empty() { "/".to_string() } else { p.to_string() })
+    };
+    Ok(ComposeDirListing { path: resolved, parent, home, entries })
+}
+
+/// 用 `docker compose config -q` 校验 compose 文件，Err 返回错误详情。
+pub fn validate_compose_file(distro: &str, path: &str) -> Result<(), String> {
+    let out = run_in_distro(
+        distro,
+        &format!("cd {} 2>/dev/null && docker compose -f {} config -q 2>&1", sq(path.rsplit_once('/').map(|(d, _)| if d.is_empty() { "/" } else { d }).unwrap_or("/")), sq(path)),
+    );
+    if out.success {
+        Ok(())
+    } else {
+        let msg = out.combined().trim().to_string();
+        Err(if msg.is_empty() { "compose 文件校验未通过".to_string() } else { msg })
+    }
+}
+
 /// compose 项目服务状态（ps）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ComposeService {

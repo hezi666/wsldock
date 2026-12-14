@@ -24,7 +24,11 @@ Windows + WSL2 的 Docker 桌面管理器，对标 Docker Desktop 的日常管�
 - **运行容器**：从镜像一键 `docker run`，支持容器名、端口映射、环境变量、目录挂载（含只读）、
   启动命令、工作目录、重启策略、网络、退出后自动删除、特权模式、分配 TTY
 - Compose 项目按 `com.docker.compose.project` 标签自动分组
-- 网络与卷概览（CRUD 规划于 V0.3）
+- **新建项目向导**：选择保存目录 + 6 种模板，自动创建 `<目录>/<项目>/compose.yaml`
+- **文件浏览器**：浏览发行版内任意目录，只读高亮 compose 文件，可直接在当前目录新建文件
+- 编辑器内保存（Ctrl+S）后自动用 `docker compose config -q` 校验，支持 Up / Restart / Down 与服务状态
+- 最近打开的项目保存在本地，一键回到上次编辑位置
+- 网络与卷在「资源」页支持创建 / 删除 / 清理
 
 ### 系统 System
 - WSL 发行版列表、设为目标、设置默认
@@ -146,8 +150,8 @@ npx tauri build --no-bundle   # 仅 exe
 # 产物：src-tauri/target/release/wsldock.exe
 
 npx tauri build               # exe + MSI 安装包（含自动更新产物）
-# 产物：src-tauri/target/release/bundle/msi/wsldock_1.0.0_x64_zh-CN.msi
-# 更新签名：同目录下的 wsldock_1.0.0_x64_zh-CN.msi.sig（需配置签名私钥）
+# 产物：src-tauri/target/release/bundle/msi/wsldock_1.0.1_x64_zh-CN.msi
+# 更新签名：同目录下的 wsldock_1.0.1_x64_zh-CN.msi.sig（需配置签名私钥）
 ```
 
 `tauri.conf.json` 中 `bundle.targets` 固定为 `["msi"]`，`bundle.windows.wix.language` 为 `zh-CN`，
@@ -158,7 +162,7 @@ npx tauri build               # exe + MSI 安装包（含自动更新产物）
 `.github/workflows/build.yml` 已配置 CI：
 
 - **push 到 main / PR**：Windows runner 自动执行前端类型检查 + Tauri 构建，产物（MSI + exe）上传到 Actions Artifacts
-- **打 `v*` 标签**（如 `v1.0.0`）：额外构建签名更新包、生成 `latest.json`，并创建 GitHub Release
+- **打 `v*` 标签**（如 `v1.0.1`）：额外构建签名更新包、生成 `latest.json`，并创建 GitHub Release
 
 正式版发布前，需要在仓库 **Settings → Secrets and variables → Actions** 添加更新签名私钥：
 
@@ -170,7 +174,7 @@ npx tauri build               # exe + MSI 安装包（含自动更新产物）
 本地打标签发布：
 
 ```bash
-git tag v1.0.0 && git push origin v1.0.0   # 推送后 CI 自动出 Release + latest.json
+git tag v1.0.1 && git push origin v1.0.1   # 推送后 CI 自动出 Release + latest.json
 ```
 
 > 私钥与公钥必须成对：公钥已写入 `tauri.conf.json` 的 `plugins.updater.pubkey`。

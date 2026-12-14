@@ -849,3 +849,28 @@ pub async fn compose_write_file(path: String, content: String, state: State<'_, 
         Err(e) => err(ApiError::new("COMPOSE_WRITE_FAILED", "保存文件失败").with_detail(e.to_string())),
     }
 }
+
+/// 列出发行版内目录，供 compose 文件/目录选择器使用。path 为空时返回用户主目录。
+#[tauri::command]
+pub async fn compose_list_dir(
+    path: Option<String>,
+    state: State<'_, AppState>,
+) -> ApiResponse<compose::ComposeDirListing> {
+    let distro = state.distro();
+    match tauri::async_runtime::spawn_blocking(move || compose::list_dir(&distro, path.as_deref())).await {
+        Ok(Ok(list)) => ok(list),
+        Ok(Err(e)) => err(ApiError::new("COMPOSE_LIST_DIR_FAILED", "读取目录失败").with_detail(e)),
+        Err(e) => err(ApiError::new("COMPOSE_LIST_DIR_FAILED", "读取目录失败").with_detail(e.to_string())),
+    }
+}
+
+/// 用 docker compose config -q 校验文件。
+#[tauri::command]
+pub async fn compose_validate(file: String, state: State<'_, AppState>) -> ApiResponse<()> {
+    let distro = state.distro();
+    match tauri::async_runtime::spawn_blocking(move || compose::validate_compose_file(&distro, &file)).await {
+        Ok(Ok(_)) => ok(()),
+        Ok(Err(e)) => err(ApiError::new("COMPOSE_INVALID", "compose 文件校验未通过").with_detail(e)),
+        Err(e) => err(ApiError::new("COMPOSE_INVALID", "compose 文件校验未通过").with_detail(e.to_string())),
+    }
+}

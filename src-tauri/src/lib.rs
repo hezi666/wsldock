@@ -99,6 +99,8 @@ pub fn run() {
             commands::docker::compose_restart,
             commands::docker::compose_read_file,
             commands::docker::compose_write_file,
+            commands::docker::compose_list_dir,
+            commands::docker::compose_validate,
             // migration
             commands::migration::dd_detect,
             commands::migration::dd_migrate,
